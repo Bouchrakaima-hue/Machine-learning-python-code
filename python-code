@@ -1,0 +1,183 @@
+# ------------------ Install & Import Libraries ------------------
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split, learning_curve, GridSearchCV
+from sklearn.preprocessing import StandardScaler
+from sklearn import metrics
+from sklearn.ensemble import RandomForestRegressor
+
+from sklearn.decomposition import PCA
+from sklearn.feature_selection import SelectKBest, f_regression
+from sklearn.pipeline import Pipeline
+
+from google.colab import drive
+
+# ------------------ Mount Google Drive ------------------
+drive.mount('/content/drive')
+
+# ------------------ Load Dataset ------------------
+file_path = '/content/drive/MyDrive/your-file.xlsx'
+df = pd.read_excel(file_path)
+
+print("Available columns:")
+print(df.columns)
+
+# Set index
+df.set_index('compounds', inplace=True)
+
+# Select features and target
+Y = df['arget'].values
+X = df.drop(columns='target')
+
+# ------------------ Split Data ------------------
+X_train, X_test, y_train, y_test, train_index, test_index = train_test_split(
+    X, Y, df.index, test_size=0.2, random_state=30
+)
+
+# ============================================================
+#         ⭐⭐ DIMENSIONALITY REDUCTION (PCA + SelectKBest) ⭐⭐
+# ============================================================
+
+# Option A: PCA
+pca = PCA(n_components=0.95, svd_solver='full')
+
+# Option B: SelectKBest
+selector = SelectKBest(score_func=f_regression, k=30)
+
+# Choose one
+# reducer = pca
+reducer = selector   # using SelectKBest
+
+# Pipeline (scaling + reduction + RF)
+pipeline = Pipeline([
+    ('scaler', StandardScaler()),
+    ('reducer', reducer),
+    ('model', RandomForestRegressor(random_state=10, n_jobs=-1))
+])
+
+# ============================================================
+#              ⭐⭐ HYPERPARAMETER TUNING ⭐⭐
+# ============================================================
+
+param_grid = {
+    'model__n_estimators': [200, 300, 500],
+    'model__max_depth': [10, 20, None],
+    'model__min_samples_split': [2, 5, 10],
+    'model__max_features': ['sqrt', 'log2']
+}
+
+grid = GridSearchCV(
+    pipeline,
+    param_grid=param_grid,
+    cv=5,
+    scoring='r2',
+    n_jobs=-1,
+    verbose=2
+)
+
+print("⏳ Running GridSearchCV...")
+grid.fit(X_train, y_train)
+
+print("\n✔ BEST PARAMETERS FOUND:")
+print(grid.best_params_)
+
+best_model = grid.best_estimator_
+
+# ============================================================
+#              ⭐⭐ PREDICTIONS ⭐⭐
+# ============================================================
+
+y_train_pred = best_model.predict(X_train)
+y_test_pred = best_model.predict(X_test)
+
+# Metrics
+mae = metrics.mean_absolute_error(y_test, y_test_pred)
+mse = metrics.mean_squared_error(y_test, y_test_pred)
+rmse = np.sqrt(mse)
+
+r2_train = metrics.r2_score(y_train, y_train_pred)
+r2_test = metrics.r2_score(y_test, y_test_pred)
+
+print("\n================= FINAL RESULTS =================")
+print('MAE:', mae)
+print('MSE:', mse)
+print('RMSE:', rmse)
+print("R² (Training):", r2_train)
+print("R² (Test):", r2_test)
+
+# Save predictions in DataFrames
+train_results = pd.DataFrame({'Compound': train_index, 'Actual': y_train, 'Predicted': y_train_pred})
+test_results = pd.DataFrame({'Compound': test_index, 'Actual': y_test, 'Predicted': y_test_pred})
+
+# ============================================================
+#              ⭐⭐ LEARNING CURVE ⭐⭐
+# ============================================================
+
+train_sizes, train_scores, val_scores = learning_curve(
+    estimator=best_model,
+    X=X_train,
+    y=y_train,
+    cv=5,
+    scoring='r2',
+    train_sizes=np.linspace(0.1, 1.0, 10),
+    n_jobs=-1
+)
+
+train_mean = train_scores.mean(axis=1)
+val_mean = val_scores.mean(axis=1)
+
+# Create learning curve DataFrame
+lc_df = pd.DataFrame({
+    'train_sizes': train_sizes,
+    'train_mean_r2': train_mean,
+    'val_mean_r2': val_mean
+})
+
+# ============================================================
+#         ⭐⭐ SAVE EVERYTHING IN ONE EXCEL FILE ⭐⭐
+# ============================================================
+
+save_path = '/content/drive/MyDrive/_FINAL_results.xlsx'
+
+with pd.ExcelWriter(save_path) as writer:
+    train_results.to_excel(writer, sheet_name='Training Predictions', index=False)
+    test_results.to_excel(writer, sheet_name='Test Predictions', index=False)
+    lc_df.to_excel(writer, sheet_name='Learning Curve', index=False)
+
+print("\n✔ ALL RESULTS SAVED SUCCESSFULLY IN:")
+print(save_path)
+
+# ============================================================
+#              ⭐⭐ PLOTS ⭐⭐
+# ============================================================
+
+# ------------------ Actual vs Predicted ------------------
+plt.figure(figsize=(15, 10))
+plt.scatter(y_test, y_test_pred, s=200, alpha=0.7, label="Test", c="orange")
+plt.scatter(y_train, y_train_pred, s=150, alpha=0.4, label="Train", c="blue")
+plt.plot([-8, 5], [-8, 5], "r--", linewidth=3)
+
+plt.xlabel('Actual arget')
+plt.ylabel('Predicted arget')
+plt.legend()
+plt.grid(True)
+plt.title('Optimized RF – Predicted vs Actual LogS')
+
+plt.text(-7.5, 4.5, f"R² Test = {r2_test:.3f}", fontsize=14, color="red")
+plt.text(-7.5, 4.0, f"R² Train = {r2_train:.3f}", fontsize=14, color="blue")
+plt.show()
+
+# ------------------ Learning Curve Plot ------------------
+plt.figure(figsize=(12, 8))
+plt.plot(train_sizes, train_mean, 'o-', label='Training R²')
+plt.plot(train_sizes, val_mean, 's--', label='Validation R²', linewidth=3)
+
+plt.xlabel("Training Sample Size")
+plt.ylabel("R² Score")
+plt.title("Learning Curve (Optimized Random Forest)")
+plt.grid(True)
+plt.legend()
+plt.show()
+
